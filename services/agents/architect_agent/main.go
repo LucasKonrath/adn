@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/google/generative-ai-go/genai"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"google.golang.org/api/option"
 )
 
