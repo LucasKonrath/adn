@@ -1,16 +1,16 @@
 # Dockerfile for architect_agent service
 
 # --- Build Stage ---
-FROM golang:1.22-alpine AS builder
+FROM golang:1.24-alpine AS builder
 
 WORKDIR /app
 
 # Copy go.mod and go.sum to download dependencies first
-COPY go.mod go.sum ./
+COPY services/agents/architect_agent/go.mod services/agents/architect_agent/go.sum ./
 RUN go mod download
 
 # Copy the rest of the source code
-COPY . .
+COPY services/agents/architect_agent/ .
 
 # Build the application
 RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o architect_agent .

@@ -3,7 +3,7 @@ import os
 import pika
 import json
 import time
-import subprocess
+import google.generativeai as genai
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -72,61 +72,46 @@ AGENT_QUEUES = [
     "secops_tasks",
 ]
 
-# --- Gemini CLI Configuration ---
+# --- Gemini Configuration ---
 # Make sure to set the GEMINI_API_KEY environment variable
 if not GEMINI_API_KEY:
     print("Warning: GEMINI_API_KEY environment variable not set. Dispatcher will use keyword matching.")
     use_gemini = False
 else:
     use_gemini = True
-    print("Gemini CLI configured for LLM-based routing.")
+    genai.configure(api_key=GEMINI_API_KEY)
+    print("Gemini API configured for LLM-based routing.")
 
 def get_agent_llm(prompt: str) -> str:
     """
-    Uses Gemini CLI to determine the best agent for a given prompt.
+    Uses Gemini API to determine the best agent for a given prompt.
     Returns the name of the queue.
     """
     if not use_gemini:
         return None # Fallback to keyword matching
 
     try:
-        # Construct the system prompt
+        # Create the model - use gemini-2.5-flash
+        model = genai.GenerativeModel('gemini-2.5-flash')
+        
+        # Construct the prompt
         system_instruction = f"You are a task dispatcher. Your job is to analyze a user's prompt and decide which specialist agent is best suited to handle the task. The available agent queues are: {', '.join(AGENT_QUEUES)}. Please respond with ONLY the name of the correct queue (e.g., 'frontend_tasks', 'backend_tasks')."
         
-        # Combine system instruction and user prompt
         full_prompt = f"{system_instruction}\n\nUser request: {prompt}\n\nQueue name:"
         
-        # Call Gemini CLI process
-        process = subprocess.Popen(
-            ['gemini', 'chat', '--api-key', GEMINI_API_KEY],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
-        )
-        
-        # Send prompt and get response
-        stdout, stderr = process.communicate(input=full_prompt, timeout=30)
-        
-        if process.returncode != 0:
-            print(f"Gemini CLI error: {stderr}")
-            return None
-        
-        # Extract the decision from output
-        decision = stdout.strip().split('\n')[-1].strip()
+        # Generate response
+        response = model.generate_content(full_prompt)
+        decision = response.text.strip()
         
         # Basic validation to ensure the LLM returns a valid queue
         if decision in AGENT_QUEUES:
+            print(f"Gemini selected queue: {decision}")
             return decision
         else:
             print(f"LLM returned an invalid queue name: '{decision}'. Falling back to keyword matching.")
             return None
-    except subprocess.TimeoutExpired:
-        print(f"Gemini CLI timeout. Falling back to keyword matching.")
-        process.kill()
-        return None
     except Exception as e:
-        print(f"Error calling Gemini CLI: {e}. Falling back to keyword matching.")
+        print(f"Error calling Gemini API: {e}. Falling back to keyword matching.")
         return None
 
 

@@ -13,7 +13,7 @@ services:
   api_gateway:
     build:
       context: .
-      dockerfile: go-services/api_gateway/Dockerfile
+      dockerfile: services/api_gateway/Dockerfile
     ports:
       - "8000:8000"
     depends_on:
@@ -24,7 +24,7 @@ services:
   dispatcher:
     build:
       context: .
-      dockerfile: go-services/dispatcher/Dockerfile
+      dockerfile: services/dispatcher/Dockerfile
     depends_on:
       - rabbitmq
     networks:
@@ -33,45 +33,70 @@ services:
   frontend_agent:
     build:
       context: .
-      dockerfile: go-services/agents/frontend_agent/Dockerfile
+      dockerfile: services/agents/frontend_agent/Dockerfile
     depends_on:
       - rabbitmq
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RABBITMQ_HOST=rabbitmq
+    volumes:
+      - ./output:/output
     networks:
       - adn_network
 
   backend_agent:
     build:
       context: .
-      dockerfile: go-services/agents/backend_agent/Dockerfile
+      dockerfile: services/agents/backend_agent/Dockerfile
     depends_on:
       - rabbitmq
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RABBITMQ_HOST=rabbitmq
+    volumes:
+      - ./output:/output
     networks:
       - adn_network
 
   architect_agent:
     build:
       context: .
-      dockerfile: go-services/agents/architect_agent/Dockerfile
+      dockerfile: services/agents/architect_agent/Dockerfile
     depends_on:
       - rabbitmq
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RABBITMQ_HOST=rabbitmq
+    volumes:
+      - ./output:/output
     networks:
       - adn_network
 
   qa_agent:
     build:
       context: .
-      dockerfile: go-services/agents/qa_agent/Dockerfile
+      dockerfile: services/agents/qa_agent/Dockerfile
     depends_on:
       - rabbitmq
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RABBITMQ_HOST=rabbitmq
+    volumes:
+      - ./output:/output
     networks:
       - adn_network
 
   secops_agent:
     build:
       context: .
-      dockerfile: go-services/agents/secops_agent/Dockerfile
+      dockerfile: services/agents/secops_agent/Dockerfile
     depends_on:
       - rabbitmq
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - RABBITMQ_HOST=rabbitmq
+    volumes:
+      - ./output:/output
     networks:
       - adn_network
 

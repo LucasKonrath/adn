@@ -1,29 +1,21 @@
-# Dockerfile for dispatcher service
+# Dockerfile for dispatcher service - Python with Gemini
 
-# --- Build Stage ---
-FROM golang:1.22-alpine AS builder
+FROM python:3.11-slim
 
 WORKDIR /app
 
-# Copy go.mod and go.sum to download dependencies first
-COPY go.mod go.sum ./
-RUN go mod download
+# Copy requirements first for better caching
+COPY services/dispatcher/requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the rest of the source code
-COPY . .
+# Copy the Python source code
+COPY services/dispatcher/src/ ./
 
-# Build the application
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o dispatcher .
+# Copy environment file
+COPY .env ./
 
-# --- Final Stage ---
-FROM alpine:latest
+# Set Python to run unbuffered for Docker logs
+ENV PYTHONUNBUFFERED=1
 
-RUN apk --no-cache add ca-certificates
-
-WORKDIR /root/
-
-# Copy the pre-built binary from the build stage
-COPY --from=builder /app/dispatcher .
-
-# Command to run the executable
-CMD ["./dispatcher"]
+# Command to run the Python dispatcher
+CMD ["python", "main.py"]

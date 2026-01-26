@@ -1,0 +1,13 @@
+
+book-library-api/
+├── app.js
+├── package.json
+├── routes/
+│   └── books.js
+├── controllers/
+│   └── bookController.js
+├── models/
+│   └── bookModel.js
+├── middleware/
+│   └── errorHandler.js
+└── .env.example (for PORT, though hardcoded here for simplicity)

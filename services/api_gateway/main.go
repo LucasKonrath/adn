@@ -4,7 +4,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
+	"math/rand"
 	"net/http"
 	"os"
 	"time"
@@ -45,6 +47,11 @@ func dispatchHandler(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&task); err != nil {
 		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
 		return
+	}
+
+	// Generate task_id if not provided
+	if _, ok := task["task_id"]; !ok {
+		task["task_id"] = fmt.Sprintf("task-%d", rand.Int63())
 	}
 
 	conn, err := getRabbitMQConn()
