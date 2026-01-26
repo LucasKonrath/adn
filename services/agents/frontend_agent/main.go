@@ -78,6 +78,38 @@ func processTaskWithLLM(prompt string, contextStr string) (string, error) {
 	return fmt.Sprintf("%v", resp.Candidates[0].Content.Parts[0]), nil
 }
 
+func notifyDispatcher(ch *amqp.Channel, taskID string, status string, message string) error {
+	notification := map[string]interface{}{
+		"task_id":   taskID,
+		"agent":     agentName,
+		"status":    status,
+		"message":   message,
+		"timestamp": time.Now().Format(time.RFC3339),
+	}
+
+	body, err := json.Marshal(notification)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = ch.PublishWithContext(ctx,
+		"",                     // exchange
+		"workflow_completions", // routing key
+		false,                  // mandatory
+		false,                  // immediate
+		amqp.Publishing{
+			DeliveryMode: amqp.Persistent,
+			ContentType:  "application/json",
+			Body:         body,
+		},
+	)
+
+	return err
+}
+
 func createFilesFromResponse(taskID string, response string) (string, error) {
 	outputDir := filepath.Join("/output", taskID)
 	err := os.MkdirAll(outputDir, 0755)
@@ -228,6 +260,16 @@ func main() {
 				log.Println("-------------------------------------------")
 				log.Println(result)
 				log.Println("-------------------------------------------")
+			}
+
+			// Notify dispatcher of completion
+			workflowEnabled, _ := task["workflow_enabled"].(bool)
+			if workflowEnabled {
+				log.Printf("     [→] Notifying dispatcher of completion...")
+				err := notifyDispatcher(ch, taskID, "completed", "Frontend implementation complete")
+				if err != nil {
+					log.Printf("     Warning: Failed to notify dispatcher: %v", err)
+				}
 			}
 
 			d.Ack(false)

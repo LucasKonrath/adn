@@ -14,6 +14,15 @@ RABBITMQ_HOST = os.getenv("RABBITMQ_HOST", "rabbitmq")
 DISPATCHER_QUEUE = "dispatcher_queue"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
+# Workflow state tracking
+workflow_state = {}  # {task_id: {"stage": "...", "root_task_id": "...", "completed_agents": []}}
+workflow_stages = {
+    "architecture": {"next": ["frontend", "backend"]},
+    "implementation": {"next": ["qa", "secops"]},
+    "testing": {"next": ["glue"]},
+    "complete": {"next": []}
+}
+
 # A mapping from keywords to agent queues
 AGENT_ROUTING_MAP = {
     "frontend": "frontend_tasks",
@@ -70,6 +79,7 @@ AGENT_QUEUES = [
     "architect_tasks",
     "qa_tasks",
     "secops_tasks",
+    "glue_tasks",
 ]
 
 # --- Gemini Configuration ---
@@ -82,15 +92,33 @@ else:
     genai.configure(api_key=GEMINI_API_KEY)
     print("Gemini API configured for LLM-based routing.")
 
+def should_use_workflow(prompt: str) -> bool:
+    """
+    Determines if a task should trigger the full workflow (architect -> frontend/backend -> qa/secops).
+    Returns True if the task requires full architecture and implementation.
+    """
+    workflow_keywords = [
+        "full", "complete", "entire", "whole", "build", "create", "develop",
+        "application", "app", "system", "project", "platform", "solution"
+    ]
+    prompt_lower = prompt.lower()
+    return any(keyword in prompt_lower for keyword in workflow_keywords)
+
 def get_agent_llm(prompt: str) -> str:
     """
     Uses Gemini API to determine the best agent for a given prompt.
     Returns the name of the queue.
+    For complete projects, routes to architect to trigger workflow.
     """
     if not use_gemini:
         return None # Fallback to keyword matching
 
     try:
+        # Check if this should trigger a full workflow
+        if should_use_workflow(prompt):
+            print("Detected full project request - routing to architect for workflow delegation")
+            return "architect_tasks"
+        
         # Create the model - use gemini-2.5-flash
         model = genai.GenerativeModel('gemini-2.5-flash')
         
@@ -137,13 +165,25 @@ def callback(ch, method, properties, body):
     """
     task = json.loads(body)
     prompt = task.get("prompt", "")
-    print(f" [x] Received task: {task.get('task_id')} - '{prompt[:50]}...'")
+    task_id = task.get("task_id")
+    print(f" [x] Received task: {task_id} - '{prompt[:50]}...'")
 
     # Decide which agent to route to
     # Try LLM-based routing first, with a fallback to keyword-based routing
     target_queue = get_agent_llm(prompt)
     if not target_queue:
         target_queue = get_agent_keyword(prompt)
+
+    # Initialize workflow state for new tasks
+    if task_id not in workflow_state:
+        workflow_state[task_id] = {
+            "stage": "architecture" if target_queue == "architect_tasks" else "direct",
+            "root_task_id": task_id,
+            "completed_agents": [],
+            "prompt": prompt
+        }
+        task["root_task_id"] = task_id
+        task["workflow_enabled"] = target_queue == "architect_tasks"
 
     print(f"     Routing task to: {target_queue}")
 
@@ -158,7 +198,131 @@ def callback(ch, method, properties, body):
     
     # Acknowledge the message was processed
     ch.basic_ack(delivery_tag=method.delivery_tag)
-    print(f" [x] Task {task.get('task_id')} routed and acknowledged.")
+    print(f" [x] Task {task_id} routed and acknowledged.")
+
+
+def workflow_completion_callback(ch, method, properties, body):
+    """
+    Handle workflow completion notifications from agents.
+    This allows the dispatcher to orchestrate the next stage.
+    """
+    notification = json.loads(body)
+    task_id = notification.get("task_id")
+    agent = notification.get("agent")
+    status = notification.get("status")
+    
+    print(f" [←] Received completion from {agent}: {task_id} ({status})")
+    
+    if status != "completed" or task_id not in workflow_state:
+        ch.basic_ack(delivery_tag=method.delivery_tag)
+        return
+    
+    state = workflow_state[task_id]
+    root_task_id = state["root_task_id"]
+    
+    # Track completion
+    state["completed_agents"].append(agent)
+    
+    # Determine next stage
+    current_stage = state.get("stage")
+    print(f"     Current stage: {current_stage}, Completed: {state['completed_agents']}")
+    
+    # Check if we should proceed to next stage
+    if current_stage == "architecture":
+        # Architect done, dispatch to frontend and backend
+        print(f"     [→] Dispatching to implementation stage...")
+        for agent_type in ["frontend", "backend"]:
+            subtask = {
+                "task_id": f"{root_task_id}-{agent_type}",
+                "parent_task_id": task_id,
+                "root_task_id": root_task_id,
+                "prompt": state["prompt"],
+                "context": f"Implement the {agent_type} based on architecture. Root task: {root_task_id}",
+                "workflow_enabled": True
+            }
+            workflow_state[subtask["task_id"]] = {
+                "stage": "implementation",
+                "root_task_id": root_task_id,
+                "completed_agents": [],
+                "prompt": state["prompt"]
+            }
+            ch.basic_publish(
+                exchange='',
+                routing_key=f'{agent_type}_tasks',
+                body=json.dumps(subtask),
+                properties=pika.BasicProperties(delivery_mode=2))
+            print(f"     [✓] Dispatched to {agent_type}_tasks")
+    
+    elif current_stage == "implementation":
+        # Check if both frontend and backend are done
+        frontend_id = f"{root_task_id}-frontend"
+        backend_id = f"{root_task_id}-backend"
+        
+        frontend_done = frontend_id in workflow_state and "Frontend Agent" in workflow_state[frontend_id]["completed_agents"]
+        backend_done = backend_id in workflow_state and "Backend Agent" in workflow_state[backend_id]["completed_agents"]
+        
+        if frontend_done and backend_done:
+            print(f"     [→] Both frontend and backend complete, dispatching to testing stage...")
+            # Dispatch to QA and SecOps for both
+            for impl_type in ["frontend", "backend"]:
+                for test_type in ["qa", "secops"]:
+                    subtask = {
+                        "task_id": f"{root_task_id}-{impl_type}-{test_type}",
+                        "parent_task_id": f"{root_task_id}-{impl_type}",
+                        "root_task_id": root_task_id,
+                        "prompt": state["prompt"],
+                        "context": f"Test and secure the {impl_type}. Root task: {root_task_id}",
+                        "workflow_enabled": True
+                    }
+                    workflow_state[subtask["task_id"]] = {
+                        "stage": "testing",
+                        "root_task_id": root_task_id,
+                        "completed_agents": [],
+                        "prompt": state["prompt"]
+                    }
+                    ch.basic_publish(
+                        exchange='',
+                        routing_key=f'{test_type}_tasks',
+                        body=json.dumps(subtask),
+                        properties=pika.BasicProperties(delivery_mode=2))
+                    print(f"     [✓] Dispatched to {test_type}_tasks for {impl_type}")
+    
+    elif current_stage == "testing":
+        # Check if all testing is done (4 tasks: frontend-qa, frontend-secops, backend-qa, backend-secops)
+        testing_tasks = [
+            f"{root_task_id}-frontend-qa",
+            f"{root_task_id}-frontend-secops",
+            f"{root_task_id}-backend-qa",
+            f"{root_task_id}-backend-secops"
+        ]
+        
+        all_done = all(
+            tid in workflow_state and len(workflow_state[tid]["completed_agents"]) > 0
+            for tid in testing_tasks
+        )
+        
+        if all_done:
+            print(f"     [→] All testing complete, dispatching to glue agent...")
+            merge_task = {
+                "task_id": f"{root_task_id}-merged",
+                "root_task_id": root_task_id,
+                "prompt": state["prompt"],
+                "context": "Merge all task outputs into unified structure"
+            }
+            workflow_state[merge_task["task_id"]] = {
+                "stage": "complete",
+                "root_task_id": root_task_id,
+                "completed_agents": [],
+                "prompt": state["prompt"]
+            }
+            ch.basic_publish(
+                exchange='',
+                routing_key='glue_tasks',
+                body=json.dumps(merge_task),
+                properties=pika.BasicProperties(delivery_mode=2))
+            print(f"     [✓] Dispatched to glue_tasks")
+    
+    ch.basic_ack(delivery_tag=method.delivery_tag)
 
 
 def main():
@@ -184,6 +348,9 @@ def main():
 
     # Declare the dispatcher queue (source)
     channel.queue_declare(queue=DISPATCHER_QUEUE, durable=True)
+    
+    # Declare workflow completions queue
+    channel.queue_declare(queue="workflow_completions", durable=True)
 
     # Declare all possible agent queues (destinations)
     for queue_name in AGENT_QUEUES:
@@ -191,9 +358,10 @@ def main():
 
     print(f"[*] Waiting for tasks on queue '{DISPATCHER_QUEUE}'. To exit press CTRL+C")
 
-    # Set up consumer
+    # Set up consumers
     channel.basic_qos(prefetch_count=1) # Process one message at a time
     channel.basic_consume(queue=DISPATCHER_QUEUE, on_message_callback=callback)
+    channel.basic_consume(queue="workflow_completions", on_message_callback=workflow_completion_callback)
 
     try:
         channel.start_consuming()
