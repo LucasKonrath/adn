@@ -1,19 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/google/generative-ai-go/genai"
 	amqp "github.com/rabbitmq/amqp091-go"
-	"google.golang.org/api/option"
 )
 
 const (
@@ -49,16 +49,6 @@ func processTaskWithLLM(prompt string, contextStr string) (string, error) {
 		return fmt.Sprintf("Simulated response for prompt: '%s'. This is a placeholder as GEMINI_API_KEY was not provided.", prompt), nil
 	}
 
-	ctx := context.Background()
-	client, err := genai.NewClient(ctx, option.WithAPIKey(geminiAPIKey))
-	if err != nil {
-		return "", fmt.Errorf("Failed to create Gemini client: %v", err)
-	}
-	defer client.Close()
-
-	model := client.GenerativeModel("gemini-2.5-flash")
-	model.SetTemperature(0.7)
-
 	systemPrompt := fmt.Sprintf(systemMessage, agentName, agentAlias)
 	userMessage := fmt.Sprintf("Prompt: %s", prompt)
 	if contextStr != "" {
@@ -66,16 +56,21 @@ func processTaskWithLLM(prompt string, contextStr string) (string, error) {
 	}
 
 	fullPrompt := fmt.Sprintf("%s\n\n%s", systemPrompt, userMessage)
-	resp, err := model.GenerateContent(ctx, genai.Text(fullPrompt))
-	if err != nil {
-		return "", fmt.Errorf("GenerateContent error: %v", err)
+
+	// Call Gemini CLI process
+	cmd := exec.Command("gemini", fullPrompt)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("GEMINI_API_KEY=%s", geminiAPIKey))
+
+	var out bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("gemini CLI failed: %v, stderr: %s", err, stderr.String())
 	}
 
-	if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
-		return "", fmt.Errorf("No response generated")
-	}
-
-	return fmt.Sprintf("%v", resp.Candidates[0].Content.Parts[0]), nil
+	return out.String(), nil
 }
 
 func notifyDispatcher(ch *amqp.Channel, taskID string, status string, message string) error {

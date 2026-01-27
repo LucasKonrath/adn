@@ -4,6 +4,13 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# Install curl and jq for gemini CLI
+RUN apt-get update && apt-get install -y curl jq && rm -rf /var/lib/apt/lists/*
+
+# Copy the gemini CLI wrapper script
+COPY gemini-cli.sh /usr/local/bin/gemini
+RUN chmod +x /usr/local/bin/gemini
+
 # Copy requirements first for better caching
 COPY services/dispatcher/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

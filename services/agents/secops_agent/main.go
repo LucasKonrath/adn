@@ -1,19 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/google/generative-ai-go/genai"
 	amqp "github.com/rabbitmq/amqp091-go"
-	"google.golang.org/api/option"
 )
 
 const (
@@ -42,22 +42,44 @@ func getRabbitMQConn() (*amqp.Connection, error) {
 	return nil, err
 }
 
+func notifyDispatcher(ch *amqp.Channel, taskID string, status string, message string) error {
+	notification := map[string]interface{}{
+		"task_id":   taskID,
+		"agent":     agentName,
+		"status":    status,
+		"message":   message,
+		"timestamp": time.Now().Format(time.RFC3339),
+	}
+
+	body, err := json.Marshal(notification)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = ch.PublishWithContext(ctx,
+		"",                     // exchange
+		"workflow_completions", // routing key
+		false,                  // mandatory
+		false,                  // immediate
+		amqp.Publishing{
+			DeliveryMode: amqp.Persistent,
+			ContentType:  "application/json",
+			Body:         body,
+		},
+	)
+
+	return err
+}
+
 func processTaskWithLLM(prompt string, contextStr string) (string, error) {
 	geminiAPIKey := os.Getenv("GEMINI_API_KEY")
 	if geminiAPIKey == "" {
 		log.Println("Warning: GEMINI_API_KEY not set. Responses will be simulated.")
 		return fmt.Sprintf("Simulated response for prompt: '%s'. This is a placeholder as GEMINI_API_KEY was not provided.", prompt), nil
 	}
-
-	ctx := context.Background()
-	client, err := genai.NewClient(ctx, option.WithAPIKey(geminiAPIKey))
-	if err != nil {
-		return "", fmt.Errorf("Failed to create Gemini client: %v", err)
-	}
-	defer client.Close()
-
-	model := client.GenerativeModel("gemini-2.5-flash")
-	model.SetTemperature(0.7)
 
 	systemPrompt := fmt.Sprintf(systemMessage, agentName, agentAlias)
 	userMessage := fmt.Sprintf("Prompt: %s", prompt)
@@ -66,16 +88,21 @@ func processTaskWithLLM(prompt string, contextStr string) (string, error) {
 	}
 
 	fullPrompt := fmt.Sprintf("%s\n\n%s", systemPrompt, userMessage)
-	resp, err := model.GenerateContent(ctx, genai.Text(fullPrompt))
-	if err != nil {
-		return "", fmt.Errorf("GenerateContent error: %v", err)
+
+	// Call Gemini CLI process
+	cmd := exec.Command("gemini", fullPrompt)
+	cmd.Env = append(os.Environ(), fmt.Sprintf("GEMINI_API_KEY=%s", geminiAPIKey))
+
+	var out bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("gemini CLI failed: %v, stderr: %s", err, stderr.String())
 	}
 
-	if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
-		return "", fmt.Errorf("No response generated")
-	}
-
-	return fmt.Sprintf("%v", resp.Candidates[0].Content.Parts[0]), nil
+	return out.String(), nil
 }
 
 func createFilesFromResponse(taskID string, response string) (string, error) {
@@ -228,6 +255,12 @@ func main() {
 				log.Println("-------------------------------------------")
 				log.Println(result)
 				log.Println("-------------------------------------------")
+			}
+
+			// Notify dispatcher of completion
+			log.Printf("     [→] Notifying dispatcher of completion...")
+			if err := notifyDispatcher(ch, taskID, "completed", "Task completed successfully"); err != nil {
+				log.Printf("Error notifying dispatcher: %s", err)
 			}
 
 			d.Ack(false)

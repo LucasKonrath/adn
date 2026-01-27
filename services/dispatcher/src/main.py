@@ -3,7 +3,7 @@ import os
 import pika
 import json
 import time
-import google.generativeai as genai
+import subprocess
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -89,7 +89,6 @@ if not GEMINI_API_KEY:
     use_gemini = False
 else:
     use_gemini = True
-    genai.configure(api_key=GEMINI_API_KEY)
     print("Gemini API configured for LLM-based routing.")
 
 def should_use_workflow(prompt: str) -> bool:
@@ -119,17 +118,25 @@ def get_agent_llm(prompt: str) -> str:
             print("Detected full project request - routing to architect for workflow delegation")
             return "architect_tasks"
         
-        # Create the model - use gemini-2.5-flash
-        model = genai.GenerativeModel('gemini-2.5-flash')
-        
         # Construct the prompt
         system_instruction = f"You are a task dispatcher. Your job is to analyze a user's prompt and decide which specialist agent is best suited to handle the task. The available agent queues are: {', '.join(AGENT_QUEUES)}. Please respond with ONLY the name of the correct queue (e.g., 'frontend_tasks', 'backend_tasks')."
         
         full_prompt = f"{system_instruction}\n\nUser request: {prompt}\n\nQueue name:"
         
-        # Generate response
-        response = model.generate_content(full_prompt)
-        decision = response.text.strip()
+        # Call Gemini CLI process
+        env = os.environ.copy()
+        env["GEMINI_API_KEY"] = GEMINI_API_KEY
+        result = subprocess.run(
+            ["gemini", full_prompt],
+            capture_output=True,
+            text=True,
+            env=env
+        )
+        
+        if result.returncode != 0:
+            raise Exception(f"gemini CLI failed: {result.stderr}")
+        
+        decision = result.stdout.strip()
         
         # Basic validation to ensure the LLM returns a valid queue
         if decision in AGENT_QUEUES:

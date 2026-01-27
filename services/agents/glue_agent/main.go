@@ -188,6 +188,19 @@ Total Files Merged: %d
 		log.Printf("     Warning: Could not create master README: %v", err)
 	}
 
+	// Clean up intermediate task directories
+	log.Printf("     Cleaning up intermediate task directories...")
+	cleanedCount := 0
+	for _, dirName := range relatedDirs {
+		srcPath := filepath.Join(outputBase, dirName)
+		if err := os.RemoveAll(srcPath); err != nil {
+			log.Printf("     Warning: Could not delete %s: %v", dirName, err)
+		} else {
+			cleanedCount++
+		}
+	}
+	log.Printf("     ✓ Deleted %d intermediate directories", cleanedCount)
+
 	return fmt.Sprintf("✓ Merged %d task directories into %s (%d total files)", len(relatedDirs), mergedDir, mergedFiles), nil
 }
 

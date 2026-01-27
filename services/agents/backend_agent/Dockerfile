@@ -18,9 +18,13 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o backend_agent .
 # --- Final Stage ---
 FROM alpine:latest
 
-RUN apk --no-cache add ca-certificates
+RUN apk --no-cache add ca-certificates curl jq
 
 WORKDIR /root/
+
+# Copy the gemini CLI wrapper script
+COPY gemini-cli.sh /usr/local/bin/gemini
+RUN chmod +x /usr/local/bin/gemini
 
 # Copy the pre-built binary from the build stage
 COPY --from=builder /app/backend_agent .
